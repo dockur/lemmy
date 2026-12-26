@@ -9,6 +9,7 @@ use lemmy_api_common::{
 use lemmy_db_schema::{
   source::{
     local_user::{LocalUser, LocalUserUpdateForm},
+    login_token::LoginToken,
     registration_application::{RegistrationApplication, RegistrationApplicationUpdateForm},
   },
   traits::Crud,
@@ -32,6 +33,19 @@ pub async fn approve_registration_application(
 
   // Only let admins do this
   is_admin(&local_user_view)?;
+
+  // Read the application view, which includes the user it belongs to
+  let registration_application = RegistrationApplicationView::read(&mut context.pool(), app_id)
+    .await?
+    .ok_or(LemmyErrorType::CouldntFindRegistrationApplication)?;
+
+  // An admin can only approve or deny the application of an admin below them
+  LocalUser::is_higher_admin_check(
+    &mut context.pool(),
+    local_user_view.person.id,
+    vec![registration_application.creator.id],
+  )
+  .await?;
 
   let pool = &mut context.pool();
   let conn = &mut get_conn(pool).await?;
@@ -79,6 +93,11 @@ pub async fn approve_registration_application(
       )
       .await?;
     }
+  }
+
+  // A deny *can* occur after an approve, so this is necessary to log them out forcefully.
+  if !data.approve {
+    LoginToken::invalidate_all(&mut context.pool(), approved_user_id).await?;
   }
 
   // Read the view

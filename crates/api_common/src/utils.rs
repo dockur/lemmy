@@ -126,12 +126,9 @@ pub fn is_admin(local_user_view: &LocalUserView) -> LemmyResult<()> {
   }
 }
 
-pub fn is_top_mod(
-  local_user_view: &LocalUserView,
-  community_mods: &[CommunityModeratorView],
-) -> LemmyResult<()> {
-  check_user_valid(&local_user_view.person)?;
-  if local_user_view.person.id
+pub fn is_top_mod(person: &Person, community_mods: &[CommunityModeratorView]) -> LemmyResult<()> {
+  check_user_valid(person)?;
+  if person.id
     != community_mods
       .first()
       .map(|cm| cm.moderator.id)
@@ -490,6 +487,23 @@ pub async fn send_verification_email(
   let subject = lang.verify_email_subject(&settings.hostname);
   let body = lang.verify_email_body(&settings.hostname, &user.person.name, verify_link);
   send_email(&subject, new_email, &user.person.name, &body, settings).await?;
+
+  Ok(())
+}
+
+/// Notify the previous email address that it was changed for this account
+pub async fn send_email_changed_email(
+  user: &LocalUserView,
+  new_email: &str,
+  settings: &Settings,
+) -> LemmyResult<()> {
+  let Some(old_email) = user.local_user.email.as_deref() else {
+    return Ok(());
+  };
+  let lang = get_interface_language(user);
+  let subject = lang.email_changed_subject(&user.person.name, &settings.hostname);
+  let body = lang.email_changed_body(&user.person.name, &settings.hostname, new_email);
+  send_email(&subject, old_email, &user.person.name, &body, settings).await?;
 
   Ok(())
 }
