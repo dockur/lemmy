@@ -18,7 +18,7 @@ use lemmy_api_utils::{
 use lemmy_apub_objects::{
   objects::{community::ApubCommunity, person::ApubPerson, post::ApubPost},
   utils::{
-    functions::{generate_to, verify_mod_action, verify_visibility},
+    functions::{generate_to, verify_mod_action_strict, verify_visibility},
     protocol::InCommunity,
   },
 };
@@ -27,6 +27,7 @@ use lemmy_db_schema::{
   source::{
     activity::ActivitySendTargets,
     community::{Community, CommunityActions, CommunityModeratorForm},
+    local_user::LocalUser,
     modlog::{Modlog, ModlogInsertForm},
     person::Person,
     post::{Post, PostUpdateForm},
@@ -107,7 +108,7 @@ impl Activity for CollectionAdd {
   async fn verify(&self, context: &Data<Self::DataType>) -> LemmyResult<()> {
     let community = self.community(context).await?;
     verify_visibility(&self.to, &self.cc, &community)?;
-    verify_mod_action(&self.actor, &self.object, &community, context).await?;
+    verify_mod_action_strict(&self.actor, &community, context).await?;
     check_community_deleted_removed(&community)?;
     Ok(())
   }
@@ -123,9 +124,23 @@ impl Activity for CollectionAdd {
           .dereference(context)
           .await?;
 
+        let new_mod_id = new_mod.id;
+
+        // If it's a local community, check if the actor is a higher mod than the removed mod.
+        // For remote communities we trust that the mod info is correct (because we may not have
+        // complete info to validate it).
+        if community.local {
+          LocalUser::is_higher_mod_or_admin_check(
+            &mut context.pool(),
+            community.id,
+            actor.id,
+            vec![new_mod_id],
+          )
+          .await?;
+        }
+
         // If we had to refetch the community while parsing the activity, then the new mod has
         // already been added. Skip it here as it would result in a duplicate key error.
-        let new_mod_id = new_mod.id;
         let moderated_communities =
           CommunityActions::get_person_moderated_communities(&mut context.pool(), new_mod_id)
             .await?;
@@ -135,7 +150,7 @@ impl Activity for CollectionAdd {
 
           // write mod log
           let form =
-            ModlogInsertForm::mod_add_to_community(actor.id, community.id, new_mod.id, false);
+            ModlogInsertForm::mod_add_to_community(actor.id, community.id, new_mod.id, true);
           let action = Modlog::create(&mut context.pool(), &[form]).await?;
           notify_mod_action(action, context);
         }

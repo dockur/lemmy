@@ -25,6 +25,7 @@ use lemmy_db_schema_file::{
     CommentSortType,
     ImageMode,
     ListingType,
+    LowBandwidthMode,
     PostListingMode,
     PostSortType,
     RegistrationMode,
@@ -109,6 +110,7 @@ pub struct CreateOAuthProvider {
   pub account_linking_enabled: Option<bool>,
   pub use_pkce: Option<bool>,
   pub enabled: Option<bool>,
+  pub username_claim: Option<String>,
 }
 
 #[skip_serializing_none]
@@ -149,6 +151,10 @@ pub struct CreateSite {
   pub rate_limit_search_interval_seconds: Option<i32>,
   pub rate_limit_import_user_settings_max_requests: Option<i32>,
   pub rate_limit_import_user_settings_interval_seconds: Option<i32>,
+  /// Verification email requests per IP or IPv6 /64 subnet. Zero disables requests.
+  pub rate_limit_resend_verification_email_max_requests: Option<i32>,
+  /// Verification email request window in seconds.
+  pub rate_limit_resend_verification_email_interval_seconds: Option<i32>,
   pub federation_enabled: Option<bool>,
   pub registration_mode: Option<RegistrationMode>,
   pub oauth_registration: Option<bool>,
@@ -200,6 +206,7 @@ pub struct EditOAuthProvider {
   pub account_linking_enabled: Option<bool>,
   pub use_pkce: Option<bool>,
   pub enabled: Option<bool>,
+  pub username_claim: Option<String>,
 }
 
 #[skip_serializing_none]
@@ -267,6 +274,10 @@ pub struct EditSite {
   /// The number of settings imports or exports allowed in a given time frame.
   pub rate_limit_import_user_settings_max_requests: Option<i32>,
   pub rate_limit_import_user_settings_interval_seconds: Option<i32>,
+  /// Verification email requests per IP or IPv6 /64 subnet. Zero disables requests.
+  pub rate_limit_resend_verification_email_max_requests: Option<i32>,
+  /// Verification email request window in seconds.
+  pub rate_limit_resend_verification_email_interval_seconds: Option<i32>,
   /// Whether to enable federation.
   pub federation_enabled: Option<bool>,
   /// A list of blocked URLs
@@ -352,8 +363,6 @@ pub struct GetSiteResponse {
   pub admin_oauth_providers: Vec<AdminOAuthProvider>,
   pub blocked_urls: Vec<LocalSiteUrlBlocklist>,
   pub active_plugins: Vec<PluginMetadata>,
-  /// JWT for authenticated RSS feeds (readonly)
-  pub my_feed_token: Option<SensitiveString>,
   /// The number of seconds between the last application published, and approved / denied time.
   ///
   /// Useful for estimating when your application will be approved.
@@ -389,11 +398,28 @@ pub struct CaptchaResponse {
 #[cfg_attr(feature = "ts-rs", ts(optional_fields, export))]
 /// Changes your account password.
 pub struct ChangePassword {
-  pub new_password: SensitiveString,
-  pub new_password_verify: SensitiveString,
+  /// Your current password. Empty for oauth-only users.
   pub old_password: SensitiveString,
+  pub new_password: SensitiveString,
+  /// Password must match password_verify to be valid.
+  pub new_password_verify: SensitiveString,
+  /// A two-factor token, required if 2FA is enabled.
+  pub totp_2fa_token: Option<String>,
   /// If this is true the login is valid forever, otherwise it expires after one week.
   pub stay_logged_in: Option<bool>,
+}
+
+#[derive(Debug, Serialize, Deserialize, Clone, Default, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
+#[cfg_attr(feature = "ts-rs", ts(optional_fields, export))]
+/// Change your account email. Send an empty string to remove it.
+pub struct ChangeEmail {
+  /// Your current password. Empty for oauth-only users.
+  pub old_password: SensitiveString,
+  /// A new email, or an empty string to remove your email.
+  pub email: SensitiveString,
+  /// A two-factor token, required if 2FA is enabled.
+  pub totp_2fa_token: Option<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone, Default, PartialEq, Eq, Hash)]
@@ -402,6 +428,8 @@ pub struct ChangePassword {
 /// Delete your account.
 pub struct DeleteAccount {
   pub password: SensitiveString,
+  /// A two-factor token, required if 2FA is enabled.
+  pub totp_2fa_token: Option<String>,
   pub delete_content: bool,
 }
 
@@ -476,6 +504,8 @@ pub struct MyUserInfo {
   pub person_blocks: Vec<Person>,
   pub keyword_blocks: Vec<String>,
   pub discussion_languages: Vec<LanguageId>,
+  /// JWT for authenticated RSS feeds (readonly)
+  pub my_feed_token: SensitiveString,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone, Default, PartialEq, Eq, Hash)]
@@ -532,8 +562,6 @@ pub struct SaveUserSettings {
   pub interface_language: Option<String>,
   /// Your display name, which can contain strange characters, and does not need to be unique.
   pub display_name: Option<String>,
-  /// Your email.
-  pub email: Option<SensitiveString>,
   /// Your bio / info, in markdown.
   pub bio: Option<String>,
   /// Your matrix user id. Ex: @my_user:matrix.org
@@ -542,6 +570,9 @@ pub struct SaveUserSettings {
   pub show_avatars: Option<bool>,
   /// Whether to show media in the UI.
   pub show_media: Option<bool>,
+  /// Hide images and video on first load. `auto` follows device data saver (web treats it as
+  /// `never`), `never` shows them, `always` hides them until requested.
+  pub low_bandwidth_mode: Option<LowBandwidthMode>,
   /// Sends notifications to your email.
   pub send_notifications_to_email: Option<bool>,
   /// Whether this account is a bot account. Users can hide these accounts easily if they wish.
@@ -582,6 +613,8 @@ pub struct SaveUserSettings {
 #[cfg_attr(feature = "ts-rs", derive(ts_rs::TS))]
 #[cfg_attr(feature = "ts-rs", ts(optional_fields, export))]
 pub struct EditTotp {
+  /// Your current password. Empty for oauth-only users.
+  pub old_password: SensitiveString,
   pub totp_token: String,
   pub enabled: bool,
 }

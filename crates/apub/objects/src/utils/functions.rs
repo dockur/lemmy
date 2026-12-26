@@ -10,6 +10,7 @@ use activitypub_federation::{
   kinds::public,
   protocol::{values::MediaTypeMarkdownOrHtml, verification::verify_domains_match},
 };
+use chrono::{DateTime, Utc};
 use either::Either;
 use lemmy_api_utils::context::LemmyContext;
 use lemmy_db_schema::source::{
@@ -18,15 +19,15 @@ use lemmy_db_schema::source::{
   local_site::LocalSite,
 };
 use lemmy_db_schema_file::enums::{ActorType, CommunityVisibility};
+use lemmy_db_views_community_follower_approval::PendingFollowerView;
 use lemmy_db_views_community_moderator::CommunityPersonBanView;
 use lemmy_db_views_site::SiteView;
 use lemmy_diesel_utils::connection::DbPool;
 use lemmy_utils::{
-  CACHE_DURATION_FEDERATION,
   CacheLock,
+  build_long_cache,
   error::{LemmyError, LemmyResult, UntranslatedError},
 };
-use moka::future::Cache;
 use std::sync::{Arc, LazyLock};
 use url::Url;
 
@@ -60,7 +61,7 @@ pub fn read_from_string_or_source_opt(
     .map(|content| read_from_string_or_source(content, media_type, source))
 }
 
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub struct LocalSiteData {
   local_site: Option<LocalSite>,
   allowed_instances: Vec<Instance>,
@@ -72,12 +73,7 @@ pub async fn local_site_data_cached(pool: &mut DbPool<'_>) -> LemmyResult<Arc<Lo
   // multiple times. This causes a huge number of database reads if we hit the db directly. So we
   // cache these values for a short time, which will already make a huge difference and ensures that
   // changes take effect quickly.
-  static CACHE: CacheLock<Arc<LocalSiteData>> = LazyLock::new(|| {
-    Cache::builder()
-      .max_capacity(1)
-      .time_to_live(CACHE_DURATION_FEDERATION)
-      .build()
-  });
+  static CACHE: CacheLock<Arc<LocalSiteData>> = LazyLock::new(build_long_cache);
   Ok(
     Box::pin(CACHE
       .try_get_with((), async {
@@ -226,7 +222,16 @@ pub async fn verify_person_in_community(
 ) -> LemmyResult<()> {
   let person = person_id.dereference(context).await?;
   InstanceActions::check_ban(&mut context.pool(), person.id, person.instance_id).await?;
-  CommunityPersonBanView::check(&mut context.pool(), person.id, community.id).await
+  CommunityPersonBanView::check(&mut context.pool(), person.id, community.id).await?;
+  if community.0.local {
+    PendingFollowerView::check_private_community_action(
+      &mut context.pool(),
+      person.id,
+      &community.0,
+    )
+    .await?;
+  }
+  Ok(())
 }
 
 /// Fetches the person and community or site to verify their type, then checks if person is banned
@@ -266,21 +271,41 @@ pub fn verify_visibility(to: &[Url], cc: &[Url], community: &ApubCommunity) -> L
   }
 }
 
-pub async fn append_attachments_to_comment(
+pub async fn append_attachments_to_content(
   content: String,
   attachments: &[Attachment],
   context: &Data<LemmyContext>,
-) -> LemmyResult<String> {
+) -> String {
   let mut content = content;
-  // Don't modify comments with no attachments
+  // Don't modify if there's no attachments
   if !attachments.is_empty() {
-    content += "\n";
+    content.push('\n');
     for attachment in attachments {
-      content = content + "\n" + &attachment.as_markdown(context).await?;
+      // fep-8967 puts links in the attachments collection to federate metadata,
+      // so we don't append them to avoid duplicating links:
+      // https://fediverse.codeberg.page/fep/fep/8967/
+      if content.contains(attachment.clone().url().as_str()) {
+        continue;
+      }
+
+      if let Ok(attachment) = attachment.as_markdown(context).await {
+        content.push('\n');
+        content.push_str(&attachment);
+      }
     }
   }
 
-  Ok(content)
+  content
+}
+
+pub async fn append_attachments_to_content_opt(
+  content: Option<String>,
+  attachments: &[Attachment],
+  context: &Data<LemmyContext>,
+) -> Option<String> {
+  let content =
+    append_attachments_to_content(content.unwrap_or_default(), attachments, context).await;
+  Some(content).filter(|s| !s.is_empty())
 }
 
 pub fn community_visibility(group: &Group) -> CommunityVisibility {
@@ -326,4 +351,33 @@ pub async fn verify_mod_action(
   check_is_mod_or_admin(&mut context.pool(), mod_.id, community.id).await?;
   CommunityPersonBanView::check(&mut context.pool(), mod_.id, community.id).await?;
   Ok(())
+}
+
+/// Stricter variant of `verify_mod_action` for activities which modify community settings or
+/// moderator membership. Only trusts the community's own instance.
+pub async fn verify_mod_action_strict(
+  mod_id: &ObjectId<ApubPerson>,
+  community: &Community,
+  context: &Data<LemmyContext>,
+) -> LemmyResult<()> {
+  if mod_id.inner().domain() == community.ap_id.domain() {
+    return Ok(());
+  }
+
+  let mod_ = mod_id.dereference(context).await?;
+  check_is_mod_or_admin(&mut context.pool(), mod_.id, community.id).await?;
+  CommunityPersonBanView::check(&mut context.pool(), mod_.id, community.id).await?;
+  Ok(())
+}
+
+/// Timestamp for upserting federated objects. Future timestamps are clamped to now, otherwise
+/// they would permanently block subsequent updates.
+pub fn apub_timestamp_or_now(
+  published: Option<DateTime<Utc>>,
+  updated: Option<DateTime<Utc>>,
+) -> DateTime<Utc> {
+  updated
+    .or(published)
+    .filter(|t| *t <= Utc::now())
+    .unwrap_or_else(Utc::now)
 }

@@ -182,14 +182,15 @@ async fn get_feed_user(
   name: web::Path<String>,
   context: web::Data<LemmyContext>,
 ) -> Result<HttpResponse, Error> {
+  let site_view = SiteView::read_local(&mut context.pool()).await?;
+  check_private_instance(&None, &site_view.local_site)?;
+
   let (name, domain) = split_name(&name);
 
   let person = Person::read_from_name(&mut context.pool(), name, domain, false)
     .await?
     .ok_or(ErrorBadRequest("not_found"))?;
 
-  let site_view = SiteView::read_local(&mut context.pool()).await?;
-  check_private_instance(&None, &site_view.local_site)?;
   let lang = get_lang_or_negotiate(&req, &context).await?;
 
   let content = PersonContentCombinedQuery {
@@ -235,6 +236,9 @@ async fn get_feed_community(
   name: web::Path<String>,
   context: web::Data<LemmyContext>,
 ) -> Result<HttpResponse, Error> {
+  let site_view = SiteView::read_local(&mut context.pool()).await?;
+  check_private_instance(&None, &site_view.local_site)?;
+
   let (name, domain) = split_name(&name);
   let community = Community::read_from_name(&mut context.pool(), name, domain, false)
     .await?
@@ -244,12 +248,11 @@ async fn get_feed_community(
     return Err(ErrorBadRequest("not_found"));
   }
 
-  let site_view = SiteView::read_local(&mut context.pool()).await?;
-  check_private_instance(&None, &site_view.local_site)?;
   let lang = get_lang_or_negotiate(&req, &context).await?;
 
   let posts = PostQuery {
     sort: Some(info.sort_type()),
+    listing_type: Some(ListingType::All),
     community_id: Some(community.id),
     limit: Some(info.get_limit()),
     ..Default::default()
@@ -277,17 +280,19 @@ async fn get_feed_multi_community(
   name: web::Path<String>,
   context: web::Data<LemmyContext>,
 ) -> Result<HttpResponse, Error> {
+  let site_view = SiteView::read_local(&mut context.pool()).await?;
+  check_private_instance(&None, &site_view.local_site)?;
+
   let (name, domain) = split_name(&name);
   let multi_community = MultiCommunity::read_from_name(&mut context.pool(), name, domain, false)
     .await?
     .ok_or(ErrorBadRequest("not_found"))?;
 
-  let site_view = SiteView::read_local(&mut context.pool()).await?;
-  check_private_instance(&None, &site_view.local_site)?;
   let lang = get_lang_or_negotiate(&req, &context).await?;
 
   let posts = PostQuery {
     sort: Some(info.sort_type()),
+    listing_type: Some(ListingType::All),
     multi_community_id: Some(multi_community.id),
     limit: Some(info.get_limit()),
     ..Default::default()
@@ -547,9 +552,9 @@ fn create_modlog_items(
           r,
           &modlog_url,
           if r.modlog.is_revert {
-            lang.added_admin_x(&target_person_name)
-          } else {
             lang.removed_admin_x(&target_person_name)
+          } else {
+            lang.added_admin_x(&target_person_name)
           },
           settings,
         ),
@@ -557,9 +562,9 @@ fn create_modlog_items(
           r,
           &modlog_url,
           if r.modlog.is_revert {
-            lang.added_mod_x_to_community_y(&target_community_name, &target_person_name)
-          } else {
             lang.removed_mod_x_from_community_y(&target_community_name, &target_person_name)
+          } else {
+            lang.added_mod_x_to_community_y(&target_community_name, &target_person_name)
           },
           settings,
         ),
@@ -587,9 +592,9 @@ fn create_modlog_items(
           r,
           &modlog_url,
           if r.modlog.is_revert {
-            lang.featured_post_x(&target_post_name)
-          } else {
             lang.unfeatured_post_x(&target_post_name)
+          } else {
+            lang.featured_post_x(&target_post_name)
           },
           settings,
         ),
@@ -597,9 +602,9 @@ fn create_modlog_items(
           r,
           &modlog_url,
           if r.modlog.is_revert {
-            lang.featured_post_x(&target_post_name)
-          } else {
             lang.unfeatured_post_x(&target_post_name)
+          } else {
+            lang.featured_post_x(&target_post_name)
           },
           settings,
         ),

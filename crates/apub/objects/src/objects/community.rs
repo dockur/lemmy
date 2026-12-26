@@ -4,6 +4,7 @@ use crate::{
   utils::{
     functions::{
       GetActorType,
+      apub_timestamp_or_now,
       check_apub_id_valid_with_strictness,
       community_visibility,
       read_from_string_or_source_opt,
@@ -136,7 +137,7 @@ impl Object for ApubCommunity {
       outbox: generate_outbox_url(&self.ap_id)?.into(),
       followers: self.followers_url.clone().map(Into::into),
       endpoints: None,
-      public_key: self.public_key(),
+      public_key: Some(self.public_key()),
       language,
       published: Some(self.published_at),
       updated: self.updated_at,
@@ -146,6 +147,7 @@ impl Object for ApubCommunity {
       )),
       manually_approves_followers: Some(self.visibility == CommunityVisibility::Private),
       discoverable: Some(self.visibility != CommunityVisibility::Unlisted),
+      indexable: Some(self.visibility.can_view_without_login()),
       tag: community_tags
         .into_iter()
         .map(ApubCommunityTag::to_json)
@@ -167,7 +169,22 @@ impl Object for ApubCommunity {
     verify_domains_match(expected_domain, group.id.inner())?;
     verify_domains_match(group.id.inner(), &group.outbox)?;
     verify_domains_match(group.id.inner(), &group.inbox)?;
+    if let Some(endpoints) = &group.endpoints {
+      verify_domains_match(group.id.inner(), &endpoints.shared_inbox)?;
+    }
+    if let Some(public_key) = &group.public_key {
+      verify_domains_match(group.id.inner(), &public_key.owner)?;
+    }
     verify_domains_match_opt(group.id.inner(), &group.followers)?;
+    verify_domains_match_opt(group.id.inner(), &group.featured)?;
+    verify_domains_match_opt(
+      group.id.inner(),
+      &group
+        .attributed_to
+        .clone()
+        .and_then(AttributedTo::url)
+        .map(Into::into),
+    )?;
     verify_domains_match_opt(group.id.inner(), &group.featured)?;
 
     // Doesnt call verify_is_remote_object() because the community might be edited by a
@@ -254,13 +271,13 @@ impl Object for ApubCommunity {
       comment_downvotes: Some(group.comment_downvotes.unwrap_or_default()),
       instance_id,
       name,
-      public_key: Some(group.public_key.public_key_pem.clone()),
+      public_key: group.public_key.as_ref().map(|k| k.public_key_pem.clone()),
       ..Default::default()
     };
     let languages =
       LanguageTag::to_language_id_multiple(group.language.clone(), &mut context.pool()).await?;
 
-    let timestamp = group.updated.or(group.published).unwrap_or_else(Utc::now);
+    let timestamp = apub_timestamp_or_now(group.published, group.updated);
     let community = Community::upsert_apub(&mut context.pool(), timestamp, &form).await?;
     CommunityLanguage::update(&mut context.pool(), languages, community.id).await?;
 
@@ -340,6 +357,10 @@ pub(crate) mod tests {
       community.summary.as_ref().map(std::string::String::len),
       Some(29)
     );
+
+    let group = community.into_json(&context).await?;
+    assert_eq!(group.discoverable, Some(true));
+    assert_eq!(group.indexable, Some(true));
 
     Instance::delete_all(&mut context.pool()).await?;
     test_data.delete(&mut context.pool()).await?;
